@@ -27,12 +27,14 @@ public class WorldEventsModule extends BuiltinModule<WorldEventsModule.Configura
         this.logger = new WorldEventLogger(getModuleFolder());
         this.scheduler = new WorldEventScheduler(plugin, this);
         this.scheduler.start();
+        MysteriousMerchant.startSpawnTask(plugin, this);
     }
 
     @Override
     protected void onDisable(SuperiorSkyblockPlugin plugin) {
         if (this.scheduler != null) this.scheduler.stop();
         if (this.instabilityManager != null) this.instabilityManager.save();
+        MysteriousMerchant.stopSpawnTask();
     }
 
     @Override
