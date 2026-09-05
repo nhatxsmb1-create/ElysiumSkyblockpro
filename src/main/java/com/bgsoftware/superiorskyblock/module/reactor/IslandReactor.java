@@ -2,6 +2,7 @@ package com.bgsoftware.superiorskyblock.module.reactor;
 
 import com.bgsoftware.superiorskyblock.SuperiorSkyblockPlugin;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.ArmorStand;
@@ -10,6 +11,7 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
@@ -26,19 +28,14 @@ public class IslandReactor {
     private final UUID islandId;
     private final Location location;
 
-    // Hologram ArmorStands
     private final List<ArmorStand> stands = new ArrayList<>();
-
-    // Tasks
     private BukkitTask particleTask;
     private BukkitTask vacuumTask;
     private BukkitTask hologramTask;
 
-    // Combo system: player UUID → [multiplier, lastThrowTick]
+    // combo: playerUUID → [multiplier, lastThrowTick]
     private final Map<UUID, double[]> comboMap = new HashMap<>();
-
-    // Processing queue: player UUID → money earned (to cộng)
-    private long processingEndTick = 0;
+    // queue
     private final List<PendingProcess> queue = new ArrayList<>();
 
     public IslandReactor(SuperiorSkyblockPlugin plugin, ReactorModule module,
@@ -50,7 +47,6 @@ public class IslandReactor {
     }
 
     // ── Lifecycle ─────────────────────────────────────────────
-
     public void activate() {
         spawnHologram();
         startParticleTask();
@@ -65,19 +61,16 @@ public class IslandReactor {
         removeHologram();
     }
 
-    // ── Hologram ──────────────────────────────────────────────
-
+    // ── Hologram (ArmorStand) ─────────────────────────────────
     private void spawnHologram() {
         removeHologram();
-        // Dòng 1: tên (cao nhất)
+        if (location.getWorld() == null) return;
         stands.add(spawnStand(location.clone().add(0.5, 3.2, 0.5),
-            "\u00a76\u00a7l\u26db L\u00f2 Ph\u1ea3n \u1ee8ng Elysium \u26db"));
-        // Dòng 2: trạng thái
+            ChatColor.GOLD + "" + ChatColor.BOLD + "\u26db L\u00f2 Ph\u1ea3n \u1ee8ng Elysium"));
         stands.add(spawnStand(location.clone().add(0.5, 2.7, 0.5),
-            "\u00a7a\u2714 \u00a77\u0110ang ch\u1edd..."));
-        // Dòng 3: hướng dẫn
+            ChatColor.GREEN + "\u2714 " + ChatColor.GRAY + "\u0110ang ch\u1edd..."));
         stands.add(spawnStand(location.clone().add(0.5, 2.25, 0.5),
-            "\u00a77\u00a7oN\u00e9m v\u1eadt ph\u1ea9m v\u00e0o g\u1ea7n \u0111\u1ec3 n\u1ea1p \u2022 Click \u0111\u1ec3 xem"));
+            ChatColor.GRAY + "" + ChatColor.ITALIC + "N\u00e9m v\u1eadt ph\u1ea9m v\u00e0o g\u1ea7n \u2022 Click \u0111\u1ec3 xem"));
     }
 
     private ArmorStand spawnStand(Location loc, String name) {
@@ -86,8 +79,9 @@ public class IslandReactor {
         stand.setCustomNameVisible(true);
         stand.setVisible(false);
         stand.setGravity(false);
-        stand.setMarker(true);
-        try { stand.setInvulnerable(true); } catch (Exception ignored) {}
+        // setMarker và setInvulnerable qua reflection (không có trong 1.8 API)
+        try { stand.getClass().getMethod("setMarker", boolean.class).invoke(stand, true); } catch (Exception ignored) {}
+        try { stand.getClass().getMethod("setInvulnerable", boolean.class).invoke(stand, true); } catch (Exception ignored) {}
         stand.setMetadata(REACTOR_STAND_META, new FixedMetadataValue(plugin, islandId.toString()));
         return stand;
     }
@@ -103,122 +97,128 @@ public class IslandReactor {
         hologramTask = new BukkitRunnable() {
             @Override public void run() {
                 if (stands.size() < 2) return;
-                long now = Bukkit.getServer().getWorlds().get(0).getFullTime();
-                boolean processing = !queue.isEmpty();
                 ArmorStand statusStand = stands.get(1);
-                if (processing) {
+                if (!queue.isEmpty()) {
                     PendingProcess next = queue.get(0);
                     statusStand.setCustomName(
-                        "\u00a7e\u23f3 \u00a7f\u0110ang nung: \u00a7a" + next.playerName
-                        + "\u00a7f (" + String.format("%.0f", next.moneyReward) + " \u00a7e\u2600\u00a7f)");
+                        ChatColor.YELLOW + "\u23f3 " + ChatColor.WHITE + "\u0110ang nung: "
+                        + ChatColor.GREEN + next.playerName
+                        + ChatColor.WHITE + " (+" + String.format("%.0f", next.moneyReward)
+                        + ChatColor.YELLOW + " \u2600" + ChatColor.WHITE + ")");
                 } else {
-                    statusStand.setCustomName("\u00a7a\u2714 \u00a77\u0110ang ch\u1edd...");
+                    statusStand.setCustomName(
+                        ChatColor.GREEN + "\u2714 " + ChatColor.GRAY + "\u0110ang ch\u1edd...");
                 }
             }
         }.runTaskTimer(plugin, 20L, 20L);
     }
 
     // ── Particles ─────────────────────────────────────────────
-
     private void startParticleTask() {
         particleTask = new BukkitRunnable() {
             double angle = 0;
-            int tick = 0;
 
             @Override public void run() {
                 if (location.getWorld() == null) return;
                 angle += 0.15;
-                tick++;
+                boolean active = !queue.isEmpty();
 
-                // Vòng hạt xoay quanh block
+                // 3 hạt xoay quanh block
                 for (int i = 0; i < 3; i++) {
-                    double a = angle + (i * Math.PI * 2 / 3);
+                    double a = angle + (i * Math.PI * 2.0 / 3.0);
                     double r = 1.2;
-                    Location pLoc = location.clone().add(0.5 + Math.cos(a) * r, 1.0, 0.5 + Math.sin(a) * r);
-                    spawnParticle(pLoc, !queue.isEmpty() ? "FLAME" : "ENCHANTMENT_TABLE");
+                    Location p = location.clone().add(0.5 + Math.cos(a) * r, 1.0, 0.5 + Math.sin(a) * r);
+                    if (active) {
+                        spawnParticle(p, "FLAME");
+                    } else {
+                        spawnParticle(p, "ENCHANTMENT_TABLE", "ENCHANT");
+                    }
                 }
 
                 // Tia lên trời khi đang xử lý
-                if (!queue.isEmpty() && tick % 4 == 0) {
-                    for (int y = 0; y < 15; y++) {
-                        Location beam = location.clone().add(0.5, y + 1.0, 0.5);
-                        spawnParticle(beam, "END_ROD");
+                if (active && (int)(angle * 10) % 8 == 0) {
+                    for (int y = 1; y <= 12; y++) {
+                        spawnParticle(location.clone().add(0.5, y, 0.5), "END_ROD", "CRIT_MAGIC");
                     }
                 }
             }
         }.runTaskTimer(plugin, 0L, 2L);
     }
 
+    /** Spawn particle dùng reflection (tương thích mọi version) */
     private void spawnParticle(Location loc, String... names) {
-        for (String name : names) {
+        if (loc.getWorld() == null) return;
+        for (String particleName : names) {
+            // Thử Particle API (1.9+)
             try {
+                Class<?> particleClass = Class.forName("org.bukkit.Particle");
+                Object particle = Enum.valueOf((Class<Enum>) particleClass, particleName);
                 loc.getWorld().getClass()
-                    .getMethod("spawnParticle",
-                        Class.forName("org.bukkit.Particle"), Location.class, int.class)
-                    .invoke(loc.getWorld(),
-                        Enum.valueOf((Class<Enum>) Class.forName("org.bukkit.Particle"), name),
-                        loc, 1);
+                    .getMethod("spawnParticle", particleClass, Location.class, int.class)
+                    .invoke(loc.getWorld(), particle, loc, 1);
+                return;
+            } catch (Exception ignored) {}
+            // Thử Effect API (1.8 fallback)
+            try {
+                org.bukkit.Effect eff = org.bukkit.Effect.valueOf(particleName);
+                loc.getWorld().playEffect(loc, eff, 0);
                 return;
             } catch (Exception ignored) {}
         }
-        // Fallback 1.8
-        try {
-            org.bukkit.Effect eff = org.bukkit.Effect.valueOf(name);
-            loc.getWorld().playEffect(loc, eff, 0);
-        } catch (Exception ignored) {}
     }
 
-    // ── Vacuum (hút item) ─────────────────────────────────────
-
+    // ── Vacuum ────────────────────────────────────────────────
     private void startVacuumTask() {
         int radius = module.getConfig().getVacuumRadius();
         vacuumTask = new BukkitRunnable() {
-            int processTick = 0;
-
             @Override public void run() {
-                processTick++;
                 if (location.getWorld() == null) return;
 
-                // Hút item gần Reactor vào hàng chờ
+                // Hút item có metadata "reactor_thrower" vào gần reactor
                 Collection<Entity> nearby = location.getWorld().getNearbyEntities(
                     location.clone().add(0.5, 0.5, 0.5), radius, radius, radius);
 
                 for (Entity e : nearby) {
                     if (!(e instanceof Item)) continue;
                     Item item = (Item) e;
-                    if (item.hasMetadata(REACTOR_META)) continue; // đã xử lý
 
-                    // Tìm chủ nhân (người ném)
-                    UUID throwerId = item.getThrower();
-                    if (throwerId == null) continue;
+                    // Chỉ nhận item do player thủ công ném (có metadata reactor_thrower)
+                    if (!item.hasMetadata("reactor_thrower")) continue;
+                    // Tránh xử lý lại
+                    if (item.hasMetadata(REACTOR_META)) continue;
+
+                    String throwerIdStr = item.getMetadata("reactor_thrower").get(0).asString();
+                    UUID throwerId;
+                    try { throwerId = UUID.fromString(throwerIdStr); }
+                    catch (Exception ex) { continue; }
+
                     Player thrower = Bukkit.getPlayer(throwerId);
                     if (thrower == null) continue;
 
                     ItemStack stack = item.getItemStack();
-                    double value = module.getConfig().getItemValue(stack.getType().name());
-                    if (value <= 0) continue;
+                    double baseValue = module.getConfig().getItemValue(stack.getType().name());
+                    if (baseValue <= 0) continue;
 
-                    // Tính combo
+                    // Combo
                     double combo = getCombo(throwerId);
                     updateCombo(throwerId);
 
                     // Class bonus
-                    double multiplier = combo * getClassMultiplier(thrower);
-                    double totalMoney = value * stack.getAmount() * multiplier;
+                    double classMulti = getClassMultiplier(thrower);
+                    double total = baseValue * stack.getAmount() * combo * classMulti;
 
                     // Đánh dấu đã xử lý
                     item.setMetadata(REACTOR_META, new FixedMetadataValue(plugin, true));
-
-                    // Hiệu ứng hút vào
-                    playAbsorbEffect(item.getLocation(), thrower);
+                    playAbsorbEffect(item.getLocation());
                     item.remove();
 
-                    // Thêm vào queue
-                    int delay = Math.max(20, (int)(stack.getAmount() * 2)); // tối thiểu 1s
-                    queue.add(new PendingProcess(throwerId, thrower.getName(), totalMoney, delay, combo, stack.getType()));
+                    // Delay = tối thiểu 1s, tối đa 10s tùy số lượng
+                    int delay = Math.max(20, Math.min(200, stack.getAmount() * 2));
+                    queue.add(new PendingProcess(throwerId, thrower.getName(), total, delay,
+                        combo, classMulti > 1.0, stack.getType()));
                 }
 
-                // Xử lý queue (1 cái mỗi lần)
+                // Xử lý queue: tick down, trả tiền khi xong
                 if (!queue.isEmpty()) {
                     PendingProcess p = queue.get(0);
                     p.remainingTicks -= 5;
@@ -233,54 +233,64 @@ public class IslandReactor {
 
     private void payPlayer(PendingProcess p) {
         Player player = Bukkit.getPlayer(p.playerId);
-        // Cộng tiền qua ElysiumCore API
+
+        // Cộng tiền qua ElysiumCore API (reflection)
+        boolean paid = false;
         try {
             Class<?> coreApi = Class.forName("dev.elysium.core.api.CoreAPI");
-            java.lang.reflect.Method addBalance = coreApi.getMethod("addBalance",
-                Player.class, double.class);
-            addBalance.invoke(null, player != null ? player : Bukkit.getOfflinePlayer(p.playerId), p.moneyReward);
-        } catch (Exception ex) {
-            // Fallback: Vault
+            coreApi.getMethod("addBalance", Player.class, double.class)
+                .invoke(null, player, p.moneyReward);
+            paid = true;
+        } catch (Exception ignored) {}
+
+        // Fallback: Vault API
+        if (!paid) {
             try {
-                Class<?> economyClass = Class.forName("net.milkbowl.vault.economy.Economy");
-                Object economy = plugin.getServer().getServicesManager()
-                    .getRegistration(economyClass).getProvider();
+                Class<?> econClass = Class.forName("net.milkbowl.vault.economy.Economy");
+                Object econ = plugin.getServer().getServicesManager()
+                    .getRegistration(econClass).getProvider();
                 if (player != null) {
-                    economyClass.getMethod("depositPlayer",
-                        org.bukkit.OfflinePlayer.class, double.class)
-                        .invoke(economy, player, p.moneyReward);
+                    econClass.getMethod("depositPlayer", org.bukkit.OfflinePlayer.class, double.class)
+                        .invoke(econ, player, p.moneyReward);
                 }
             } catch (Exception ignored) {}
         }
 
-        // Thông báo
-        if (player != null) {
-            String comboStr = p.combo > 1.0 ? " \u00a76\u00d7" + String.format("%.1f", p.combo) + " COMBO!" : "";
-            player.sendMessage(
-                "\u00a76\u26db \u00a7aL\u00f2 Ph\u1ea3n \u1ee8ng: \u00a7f+" +
-                String.format("%.0f", p.moneyReward) + "\u00a7e\u2600 Tinh L\u1ef1c" + comboStr);
+        if (player == null) return;
 
-            // Title flash
-            try {
-                plugin.getNMSPlayers().sendTitle(player,
-                    "\u00a7a+" + String.format("%.0f", p.moneyReward) + " \u2600",
-                    "\u00a77" + p.materialName + (p.combo > 1.0 ? " \u00a76\u00d7" + String.format("%.1f", p.combo) : ""),
-                    5, 25, 10);
-            } catch (Exception ignored) {}
-
-            // Âm thanh
-            playSound(player);
+        // Xây chuỗi thông báo
+        StringBuilder msg = new StringBuilder();
+        msg.append(ChatColor.GOLD).append("\u26db ").append(ChatColor.GREEN).append("+")
+           .append(String.format("%.0f", p.moneyReward)).append(ChatColor.YELLOW).append(" \u2600 Tinh L\u1ef1c");
+        if (p.combo > 1.0) {
+            msg.append(ChatColor.GOLD).append("  \u00d7").append(String.format("%.1f", p.combo)).append(" COMBO!");
         }
+        if (p.forgerBonus) {
+            msg.append(ChatColor.AQUA).append("  [Khai Ph\u00e1 Gi\u1ea3 \u00d72]");
+        }
+        player.sendMessage(msg.toString());
+
+        // Title flash
+        try {
+            plugin.getNMSPlayers().sendTitle(player,
+                ChatColor.GREEN + "+" + String.format("%.0f", p.moneyReward) + " \u2600",
+                ChatColor.GRAY + p.materialName + (p.combo > 1.0 ? ChatColor.GOLD + " \u00d7" + String.format("%.1f", p.combo) : ""),
+                5, 25, 10);
+        } catch (Exception ignored) {}
+
+        // Âm thanh
+        try { player.playSound(player.getLocation(),
+            org.bukkit.Sound.valueOf("ENTITY_PLAYER_LEVELUP"), 0.6f, 1.2f); }
+        catch (Exception e) { try { player.playSound(player.getLocation(),
+            org.bukkit.Sound.valueOf("LEVEL_UP"), 0.6f, 1.0f); } catch (Exception ignored) {} }
     }
 
     // ── Combo ─────────────────────────────────────────────────
-
     private double getCombo(UUID playerId) {
         double[] data = comboMap.get(playerId);
         if (data == null) return 1.0;
-        long now = Bukkit.getServer().getWorlds().get(0).getFullTime();
-        long windowTicks = module.getConfig().getComboWindowTicks();
-        if (now - (long) data[1] > windowTicks) {
+        long now = Bukkit.getWorlds().get(0).getFullTime();
+        if (now - (long) data[1] > module.getConfig().getComboWindowTicks()) {
             comboMap.remove(playerId);
             return 1.0;
         }
@@ -288,14 +298,11 @@ public class IslandReactor {
     }
 
     private void updateCombo(UUID playerId) {
-        long now = Bukkit.getServer().getWorlds().get(0).getFullTime();
+        long now = Bukkit.getWorlds().get(0).getFullTime();
         double[] data = comboMap.getOrDefault(playerId, new double[]{1.0, now});
-        long windowTicks = module.getConfig().getComboWindowTicks();
-        if (now - (long) data[1] <= windowTicks) {
-            // Tăng combo
-            double max = module.getConfig().getComboMax();
-            double step = module.getConfig().getComboMultiplierStep();
-            data[0] = Math.min(max, data[0] + step);
+        if (now - (long) data[1] <= module.getConfig().getComboWindowTicks()) {
+            data[0] = Math.min(module.getConfig().getComboMax(),
+                data[0] + module.getConfig().getComboMultiplierStep());
         } else {
             data[0] = 1.0;
         }
@@ -303,17 +310,15 @@ public class IslandReactor {
         comboMap.put(playerId, data);
     }
 
-    // ── Class Synergy ─────────────────────────────────────────
-
+    // ── Class Synergy (reflection) ────────────────────────────
     private double getClassMultiplier(Player player) {
         try {
-            Class<?> combatPlugin = Class.forName("dev.elysium.combat.ElysiumCombat");
-            Object instance = combatPlugin.getMethod("getInstance").invoke(null);
-            Object manager = instance.getClass().getMethod("getLifeClassManager").invoke(instance);
-            Object lifeClass = manager.getClass().getMethod("getLifeClass", Player.class).invoke(manager, player);
-            Class<?> lifeClassEnum = Class.forName("dev.elysium.combat.clazz.LifeClass");
-            Object forger = Enum.valueOf((Class<Enum>) lifeClassEnum, "FORGER");
-            if (lifeClass != null && lifeClass.equals(forger)) {
+            Class<?> cls = Class.forName("dev.elysium.combat.ElysiumCombat");
+            Object inst = cls.getMethod("getInstance").invoke(null);
+            Object mgr = inst.getClass().getMethod("getLifeClassManager").invoke(inst);
+            Object lifeClass = mgr.getClass().getMethod("getLifeClass", Player.class).invoke(mgr, player);
+            Class<?> enumCls = Class.forName("dev.elysium.combat.clazz.LifeClass");
+            if (lifeClass != null && lifeClass.equals(Enum.valueOf((Class<Enum>) enumCls, "FORGER"))) {
                 return module.getConfig().getForgerMultiplier();
             }
         } catch (Exception ignored) {}
@@ -321,52 +326,69 @@ public class IslandReactor {
     }
 
     // ── Effects ───────────────────────────────────────────────
-
-    private void playAbsorbEffect(Location from, Player player) {
-        // Spawn hạt tại vị trí item
+    private void playAbsorbEffect(Location from) {
         spawnParticle(from, "HEART", "VILLAGER_HAPPY");
-        // Âm thanh
-        try {
-            from.getWorld().playSound(from,
-                org.bukkit.Sound.valueOf("ENTITY_EXPERIENCE_ORB_PICKUP"), 0.5f, 1.5f);
-        } catch (Exception e) {
-            try { from.getWorld().playSound(from, org.bukkit.Sound.valueOf("ORB_PICKUP"), 0.5f, 1f); }
-            catch (Exception ignored) {}
-        }
+        try { from.getWorld().playSound(from, org.bukkit.Sound.valueOf("ENTITY_EXPERIENCE_ORB_PICKUP"), 0.5f, 1.5f); }
+        catch (Exception e) { try { from.getWorld().playSound(from, org.bukkit.Sound.valueOf("ORB_PICKUP"), 0.5f, 1f); } catch (Exception ignored) {} }
     }
 
-    private void playSound(Player player) {
-        try {
-            player.playSound(player.getLocation(),
-                org.bukkit.Sound.valueOf("ENTITY_PLAYER_LEVELUP"), 0.6f, 1.2f);
-        } catch (Exception e) {
-            try { player.playSound(player.getLocation(), org.bukkit.Sound.valueOf("LEVEL_UP"), 0.6f, 1f); }
-            catch (Exception ignored) {}
+    // ── GUI Info ──────────────────────────────────────────────
+    public void openInfoMenu(Player player) {
+        org.bukkit.inventory.Inventory inv = Bukkit.createInventory(null, 27,
+            ChatColor.DARK_PURPLE + "" + ChatColor.BOLD + "\u26db L\u00f2 Ph\u1ea3n \u1ee8ng");
+
+        // Glass border
+        Material glass = Material.matchMaterial("GRAY_STAINED_GLASS_PANE");
+        if (glass == null) glass = Material.matchMaterial("STAINED_GLASS_PANE");
+        if (glass == null) glass = Material.GLASS;
+        ItemStack border = new ItemStack(glass);
+        ItemMeta bm = border.getItemMeta();
+        if (bm != null) { bm.setDisplayName(" "); border.setItemMeta(bm); }
+        for (int i = 0; i < 27; i++) inv.setItem(i, border);
+
+        // Info item
+        ItemStack info = new ItemStack(Material.FURNACE);
+        ItemMeta im = info.getItemMeta();
+        if (im != null) {
+            im.setDisplayName(ChatColor.GOLD + "" + ChatColor.BOLD + "\u26db Th\u00f4ng Tin L\u00f2 Ph\u1ea3n \u1ee8ng");
+            List<String> lore = new ArrayList<>();
+            lore.add(ChatColor.GRAY + "H\u00e0ng \u0111\u1ee3i: " + ChatColor.WHITE + queue.size() + " v\u1eadt ph\u1ea9m");
+            lore.add(ChatColor.GRAY + "B\u00e1n k\u00ednh h\u00fat: " + ChatColor.WHITE + module.getConfig().getVacuumRadius() + " block");
+            lore.add("");
+            lore.add(ChatColor.YELLOW + "\u2022 " + ChatColor.GRAY + "N\u00e9m v\u1eadt ph\u1ea9m v\u00e0o g\u1ea7n \u0111\u1ec3 n\u1ea1p");
+            lore.add(ChatColor.YELLOW + "\u2022 " + ChatColor.GRAY + "N\u00e9m li\u00ean t\u1ee5c \u0111\u1ec3 t\u0103ng " + ChatColor.GOLD + "COMBO x" + module.getConfig().getComboMax());
+            lore.add(ChatColor.AQUA + "\u2022 " + ChatColor.GRAY + "Khai Ph\u00e1 Gi\u1ea3: " + ChatColor.AQUA + "\u00d7" + module.getConfig().getForgerMultiplier() + " Ti\u1ebfng L\u1ef1c");
+            im.setLore(lore);
+            info.setItemMeta(im);
         }
+        inv.setItem(13, info);
+
+        player.openInventory(inv);
     }
 
     // ── Getters ───────────────────────────────────────────────
     public Location getLocation() { return location.clone(); }
     public UUID getIslandId() { return islandId; }
     public List<PendingProcess> getQueue() { return queue; }
-    public Map<UUID, double[]> getComboMap() { return comboMap; }
 
-    // ── Inner: PendingProcess ─────────────────────────────────
+    // ── PendingProcess ────────────────────────────────────────
     public static class PendingProcess {
         public final UUID playerId;
         public final String playerName;
         public final double moneyReward;
         public int remainingTicks;
         public final double combo;
+        public final boolean forgerBonus;
         public final String materialName;
 
         public PendingProcess(UUID playerId, String playerName, double moneyReward,
-                              int delayTicks, double combo, Material material) {
+                              int delayTicks, double combo, boolean forgerBonus, Material material) {
             this.playerId = playerId;
             this.playerName = playerName;
             this.moneyReward = moneyReward;
             this.remainingTicks = delayTicks;
             this.combo = combo;
+            this.forgerBonus = forgerBonus;
             this.materialName = material.name().replace("_", " ").toLowerCase();
         }
     }

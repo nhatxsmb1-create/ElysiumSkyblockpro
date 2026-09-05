@@ -97,7 +97,7 @@ public class MysteriousMerchant implements Listener {
         merchantEntity.setMaxHealth(2048); merchantEntity.setHealth(2048);
         merchantEntity.setRemoveWhenFarAway(false);
         merchantEntity.setMetadata(META_KEY, new FixedMetadataValue(plugin, island.getUniqueId().toString()));
-        try { merchantEntity.setAI(false); } catch (Exception ignored) {}
+        try { merchantEntity.getClass().getMethod("setAI", boolean.class).invoke(merchantEntity, false); } catch (Exception ignored) {}
 
         Bukkit.getPluginManager().registerEvents(this, plugin);
 
@@ -151,7 +151,7 @@ public class MysteriousMerchant implements Listener {
         e.setCancelled(true);
         Player p = e.getPlayer();
         SuperiorPlayer sp = com.bgsoftware.superiorskyblock.api.SuperiorSkyblockAPI.getPlayer(p);
-        if (!island.isMember(sp) && !island.isOwner(sp)) {
+        if (!island.isMember(sp) && !island.getOwner().equals(sp)) {
             p.sendMessage(ChatColor.RED + "✗ Bạn không phải thành viên đảo này!");
             return;
         }
@@ -176,8 +176,8 @@ public class MysteriousMerchant implements Listener {
             ChatColor.DARK_PURPLE + "" + ChatColor.BOLD + "✦ Thương Nhân Bí Ẩn ✦");
 
         // Viền đen
-        ItemStack border = glass(Material.BLACK_STAINED_GLASS_PANE, " ");
-        ItemStack purpleBorder = glass(Material.PURPLE_STAINED_GLASS_PANE, " ");
+        ItemStack border = glass("BLACK_STAINED_GLASS_PANE", " ");
+        ItemStack purpleBorder = glass("PURPLE_STAINED_GLASS_PANE", " ");
         for (int i = 0; i < 9; i++) inv.setItem(i, purpleBorder);           // hàng đầu
         for (int i = 9 * (rows - 1); i < 9 * rows; i++) inv.setItem(i, purpleBorder); // hàng cuối
         for (int r = 1; r < rows - 1; r++) {
@@ -270,13 +270,11 @@ public class MysteriousMerchant implements Listener {
         return item;
     }
 
-    private ItemStack glass(Material mat, String name) {
-        ItemStack i;
-        try { i = new ItemStack(mat); }
-        catch (Exception e) {
-            // Fallback cho server 1.8-1.12
-            i = new ItemStack(Material.valueOf("STAINED_GLASS_PANE"), 1, (short) 2);
-        }
+    private ItemStack glass(String matName, String name) {
+        Material mat = Material.matchMaterial(matName);
+        if (mat == null) mat = Material.matchMaterial("STAINED_GLASS_PANE");
+        if (mat == null) mat = Material.GLASS;
+        ItemStack i = new ItemStack(mat);
         try {
             ItemMeta m = i.getItemMeta();
             if (m != null) { m.setDisplayName(name); i.setItemMeta(m); }

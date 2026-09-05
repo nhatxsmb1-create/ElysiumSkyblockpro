@@ -5,14 +5,17 @@ import com.bgsoftware.superiorskyblock.api.SuperiorSkyblockAPI;
 import com.bgsoftware.superiorskyblock.api.island.Island;
 import com.bgsoftware.superiorskyblock.api.wrappers.SuperiorPlayer;
 import org.bukkit.Material;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.metadata.FixedMetadataValue;
 
 import java.math.BigInteger;
 import java.util.HashSet;
@@ -22,6 +25,8 @@ public class StorageListener implements Listener {
 
     private final SuperiorSkyblockPlugin plugin;
     private final OreStorageModule module;
+
+    private static final String PLAYER_DROP_META = "kho_player_dropped";
 
     public static final Set<Material> TRACKABLE_MATERIALS = new HashSet<>();
 
@@ -56,39 +61,40 @@ public class StorageListener implements Listener {
     }
 
     /**
-     * CHỈ bắt drop từ ĐÀO BLOCK — không đụng đến item người chơi ném tay.
-     * → Tránh xung đột với Lò Phản Ứng và các cơ chế ném đồ khác.
+     * Đánh dấu item do người chơi THỦ CÔNG ném ra.
+     * → ItemSpawnEvent sẽ bỏ qua những item này, tránh xung đột với Lò Phản Ứng.
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerDrop(PlayerDropItemEvent event) {
+        event.getItemDrop().setMetadata(PLAYER_DROP_META,
+            new FixedMetadataValue(plugin, true));
+    }
+
+    /**
+     * CHỈ hút item từ ĐÀO BLOCK vào kho.
+     * Item do người chơi ném tay (có metadata PLAYER_DROP_META) bị bỏ qua.
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onBlockBreak(BlockBreakEvent event) {
-        Player player = event.getPlayer();
-        org.bukkit.block.Block block = event.getBlock();
+    public void onItemSpawn(ItemSpawnEvent event) {
+        Item item = event.getEntity();
 
-        Island island = SuperiorSkyblockAPI.getGrid().getIslandAt(block.getLocation());
+        // Bỏ qua item người chơi ném tay
+        if (item.hasMetadata(PLAYER_DROP_META)) return;
+
+        ItemStack stack = item.getItemStack();
+        if (!TRACKABLE_MATERIALS.contains(stack.getType())) return;
+
+        // Bỏ qua item có tên/lore đặc biệt (vật phẩm sự kiện, v.v.)
+        if (stack.hasItemMeta() && (stack.getItemMeta().hasDisplayName()
+                || stack.getItemMeta().hasLore())) return;
+
+        Island island = SuperiorSkyblockAPI.getGrid().getIslandAt(item.getLocation());
         if (island == null) return;
 
-        // Chỉ thành viên đảo mới được lưu vào kho
-        SuperiorPlayer sp = SuperiorSkyblockAPI.getPlayer(player);
-        if (!island.isMember(sp) && !island.isOwner(sp)) return;
-
-        // Lấy drops (có tính Fortune)
-        java.util.Collection<ItemStack> drops = block.getDrops(player.getInventory().getItemInHand());
-        if (drops == null || drops.isEmpty()) return;
-
-        boolean anyTracked = false;
-        for (ItemStack drop : drops) {
-            if (drop == null || drop.getType() == Material.AIR) continue;
-            if (!TRACKABLE_MATERIALS.contains(drop.getType())) continue;
-            // Bỏ qua item có tên/lore đặc biệt (vật phẩm sự kiện, v.v.)
-            if (drop.hasItemMeta() && (drop.getItemMeta().hasDisplayName()
-                    || drop.getItemMeta().hasLore())) continue;
-            anyTracked = true;
-            module.getStorageManager().addAmount(island.getUniqueId(), drop.getType(),
-                    BigInteger.valueOf(drop.getAmount()));
-        }
-
-        // Chỉ hủy drop vật lý nếu có item được kho nhận
-        if (anyTracked) event.setDropItems(false);
+        // Hút vào kho
+        module.getStorageManager().addAmount(island.getUniqueId(), stack.getType(),
+                BigInteger.valueOf(stack.getAmount()));
+        event.setCancelled(true);
     }
 
     @EventHandler(priority = EventPriority.NORMAL)
