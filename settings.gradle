@@ -5,6 +5,12 @@ pluginManagement {
     }
 }
 
+// Allow Gradle to download a missing Java toolchain (8/11/17/21/25)
+// instead of failing configuration when it is not installed locally.
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
 rootProject.name = 'SuperiorSkyblock2'
 
 include 'API'
